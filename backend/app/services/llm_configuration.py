@@ -157,6 +157,17 @@ class LlmConfigurationStore:
             raise LlmError("llm_key_missing", "Enter an API key for this provider.")
         return draft.model, key
 
+    def active(self) -> tuple[Provider, str, SecretStr]:
+        """Return the saved active provider, model, and key for a review run."""
+        with self._lock:
+            state = self._load()
+            provider = state.active_provider
+            model = state.profiles[provider].model
+        if not model:
+            raise LlmError("llm_not_configured", "Choose a model in the LLM settings.")
+        _, key = self.resolve(LlmDraft(provider=provider, model=model))
+        return provider, model, key
+
     def save(self, draft: LlmDraft) -> LlmConfiguration:
         with self._lock:
             state = self._load()

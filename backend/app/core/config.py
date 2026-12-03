@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     max_review_files: int = Field(default=10, ge=1, le=300)
     max_patch_chars: int = Field(default=20_000, ge=1, le=200_000)
     max_file_patch_chars: int = Field(default=10_000, ge=1, le=100_000)
+    llm_max_output_tokens: int = Field(default=16_000, ge=1_024, le=64_000)
+    llm_timeout_seconds: float = Field(default=180, ge=10, le=600)
 
     @field_validator("cors_origins", mode="before")
     @classmethod
