@@ -1,4 +1,4 @@
-"""Fetch and select PR patches, then ask the active model for a structured review."""
+"""Fetch and select PR patches, ask the active model for a review, and ground it."""
 
 from typing import NotRequired, TypedDict
 
@@ -11,6 +11,7 @@ from app.integrations.github import PullRequestMetadata
 from app.integrations.llm_review import generate_review
 from app.schemas.analysis import ReviewAnalysis
 from app.services.diff_selection import DiffSelection
+from app.services.finding_validation import ValidatedReview, validate_findings
 from app.services.llm_configuration import LlmConfigurationStore
 from app.workflows.pr_preview import (
     PreviewInput,
@@ -22,14 +23,16 @@ from app.workflows.pr_preview import (
 
 class ReviewState(PreviewState):
     analysis: NotRequired[ReviewAnalysis]
+    review: NotRequired[ValidatedReview]
 
 
 class ReviewOutput(TypedDict):
-    """Analysis is absent when no patch was selected, so the model was not called."""
+    """Review is absent when no patch was selected, so the model was not called.
+    Raw model output stays inside the graph; only grounded findings leave it."""
 
     metadata: PullRequestMetadata
     selection: DiffSelection
-    analysis: NotRequired[ReviewAnalysis]
+    review: NotRequired[ValidatedReview]
 
 
 def build_review_graph(settings: Settings, store: LlmConfigurationStore) -> CompiledStateGraph:
@@ -47,9 +50,13 @@ def build_review_graph(settings: Settings, store: LlmConfigurationStore) -> Comp
         )
         return {"analysis": analysis}
 
+    def validate_findings_node(state: ReviewState) -> dict[str, ValidatedReview]:
+        return {"review": validate_findings(state["analysis"], state["selection"])}
+
     builder = StateGraph(ReviewState, input_schema=PreviewInput, output_schema=ReviewOutput)
     add_preview_nodes(builder, settings)
     builder.add_node("analyze_changes", analyze_changes)
+    builder.add_node("validate_findings", validate_findings_node)
     builder.add_edge(START, "fetch_pr")
     builder.add_edge("fetch_pr", "select_diffs")
     builder.add_conditional_edges(
@@ -58,5 +65,6 @@ def build_review_graph(settings: Settings, store: LlmConfigurationStore) -> Comp
         {"prepare": "prepare_review_input", "finish": END},
     )
     builder.add_edge("prepare_review_input", "analyze_changes")
-    builder.add_edge("analyze_changes", END)
+    builder.add_edge("analyze_changes", "validate_findings")
+    builder.add_edge("validate_findings", END)
     return builder.compile()
