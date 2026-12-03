@@ -9,22 +9,40 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.llm import create_llm_router
 from app.api.pull_requests import create_pull_requests_router
+from app.api.reviews import create_reviews_router
 from app.core.config import Settings, get_settings
 from app.db.database import Database
-from app.services.llm_configuration import LLM_SETTINGS_PATH
+from app.services.llm_configuration import LLM_SETTINGS_PATH, LlmConfigurationStore
+from app.services.review_runner import ReviewRunner
+from app.services.review_store import ReviewStore, ReviewStoreError
+from app.workflows.review import build_review_graph
 
 
 def create_app(
-    settings: Settings | None = None, *, llm_settings_path: Path = LLM_SETTINGS_PATH
+    settings: Settings | None = None,
+    *,
+    llm_settings_path: Path = LLM_SETTINGS_PATH,
+    database: Database | None = None,
 ) -> FastAPI:
     settings = settings if settings is not None else get_settings()
-    database = Database(settings.database_url)
+    database = database if database is not None else Database(settings.database_url)
+    reviews = ReviewStore(database.engine)
+    llm = LlmConfigurationStore(settings, llm_settings_path)
+    runner = ReviewRunner(
+        build_review_graph(settings, llm, reviews), reviews, settings.max_concurrent_reviews
+    )
 
     @asynccontextmanager
     async def lifespan(_application: FastAPI) -> AsyncIterator[None]:
         try:
+            # Reviews cannot survive a restart; do not leave them pending forever.
+            await run_in_threadpool(reviews.fail_interrupted)
+        except ReviewStoreError:
+            pass  # Storage is optional at startup; /ready reports it.
+        try:
             yield
         finally:
+            await runner.shutdown()
             await run_in_threadpool(database.close)
 
     application = FastAPI(
@@ -42,6 +60,7 @@ def create_app(
     )
     application.include_router(create_pull_requests_router(settings))
     application.include_router(create_llm_router(settings, llm_settings_path))
+    application.include_router(create_reviews_router(reviews, llm, runner))
 
     @application.get("/")
     def home() -> dict[str, str]:

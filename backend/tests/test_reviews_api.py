@@ -1,0 +1,184 @@
+"""Review endpoints without a database: validation, fail-fast checks, and the cap."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from app.core.config import Settings
+from app.main import create_app
+from app.services import review_runner
+from app.services.llm_configuration import LlmConfigurationStore, LlmDraft
+from app.services.review_store import ReviewStore
+
+pytestmark = pytest.mark.anyio
+ENDPOINT = "/api/v1/reviews"
+PR_URL = "https://github.com/example/project/pull/42"
+
+
+def _settings(**values: object) -> Settings:
+    return Settings(_env_file=None, **values)
+
+
+def _configured_llm(path: Path, settings: Settings) -> Path:
+    LlmConfigurationStore(settings, path).save(
+        LlmDraft(provider="openai", model="gpt-test", api_key="fake-key")
+    )
+    return path
+
+
+@pytest.fixture
+async def client(tmp_path: Path) -> AsyncIterator[httpx.AsyncClient]:
+    settings = _settings()
+    app = create_app(settings, llm_settings_path=_configured_llm(tmp_path / "llm.json", settings))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+            yield http
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({"pr_url": "https://gitlab.com/example/project/pull/42"}, "invalid_pr_url"),
+        ({"pr_url": PR_URL + "?x=1"}, "invalid_pr_url"),
+        ({"pr_url": PR_URL, "extra": True}, "invalid_request"),
+        ({}, "invalid_pr_url"),  # Missing URL, as in the preview endpoint.
+        ([], "invalid_request"),
+    ],
+)
+async def test_invalid_bodies_are_rejected(
+    client: httpx.AsyncClient, body: object, code: str
+) -> None:
+    response = await client.post(ENDPOINT, json=body)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == code
+    assert "gitlab" not in response.text
+
+
+async def test_content_type_and_size_limits(client: httpx.AsyncClient) -> None:
+    response = await client.post(ENDPOINT, content=b"pr_url=x")
+    assert (response.status_code, response.json()["detail"]["code"]) == (
+        415,
+        "unsupported_media_type",
+    )
+    response = await client.post(ENDPOINT, json={"pr_url": "x" * 5000})
+    assert response.status_code == 413
+
+
+async def test_unconfigured_model_fails_fast_and_frees_the_slot(tmp_path: Path) -> None:
+    app = create_app(_settings(max_concurrent_reviews=1), llm_settings_path=tmp_path / "llm.json")
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+            for _ in range(3):
+                response = await http.post(ENDPOINT, json={"pr_url": PR_URL})
+                assert response.status_code == 422
+                assert response.json()["detail"]["code"] == "llm_not_configured"
+
+
+async def test_missing_database_returns_503_and_frees_the_slot(tmp_path: Path) -> None:
+    settings = _settings(max_concurrent_reviews=1)
+    app = create_app(settings, llm_settings_path=_configured_llm(tmp_path / "llm.json", settings))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+            for _ in range(3):
+                response = await http.post(ENDPOINT, json={"pr_url": PR_URL})
+                assert response.status_code == 503
+                assert response.json()["detail"]["code"] == "database_not_configured"
+            for path in (ENDPOINT, f"{ENDPOINT}/{uuid4()}"):
+                response = await http.get(path)
+                assert response.status_code == 503
+                assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"{ENDPOINT}/not-a-uuid",
+        f"{ENDPOINT}?limit=0",
+        f"{ENDPOINT}?limit=101",
+        f"{ENDPOINT}?offset=-1",
+        f"{ENDPOINT}?limit=abc",
+    ],
+)
+async def test_invalid_ids_and_queries_are_not_echoed(client: httpx.AsyncClient, path: str) -> None:
+    response = await client.get(path)
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": {
+            "code": "invalid_request",
+            "message": "Check the review ID and query parameters.",
+        }
+    }
+
+
+async def test_concurrency_cap_returns_429_until_a_review_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = asyncio.Event()
+    runs: list[str] = []
+
+    async def fake_run(_graph, _store, _review_id, pr_url: str) -> None:
+        runs.append(pr_url)
+        await release.wait()
+
+    monkeypatch.setattr(review_runner, "run_review", fake_run)
+    monkeypatch.setattr(ReviewStore, "create", lambda _self, _url: uuid4())
+    monkeypatch.setattr(ReviewStore, "fail_interrupted", lambda _self: 0)
+    settings = _settings(max_concurrent_reviews=1)
+    app = create_app(settings, llm_settings_path=_configured_llm(tmp_path / "llm.json", settings))
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+            first = await http.post(ENDPOINT, json={"pr_url": PR_URL})
+            assert first.status_code == 202
+            assert first.json()["status"] == "pending"
+            assert first.json()["pr_url"] == PR_URL
+
+            busy = await http.post(ENDPOINT, json={"pr_url": PR_URL})
+            assert (busy.status_code, busy.json()["detail"]["code"]) == (429, "review_busy")
+
+            release.set()
+            for _ in range(100):
+                await asyncio.sleep(0.01)
+                again = await http.post(ENDPOINT, json={"pr_url": PR_URL})
+                if again.status_code == 202:
+                    break
+            assert again.status_code == 202
+            await asyncio.sleep(0.05)  # Let the second review start before shutdown.
+    assert runs == [PR_URL, PR_URL]
+
+
+async def test_shutdown_cancels_running_reviews(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def fake_run(*_args: object) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(review_runner, "run_review", fake_run)
+    monkeypatch.setattr(ReviewStore, "create", lambda _self, _url: uuid4())
+    monkeypatch.setattr(ReviewStore, "fail_interrupted", lambda _self: 0)
+    settings = _settings()
+    app = create_app(settings, llm_settings_path=_configured_llm(tmp_path / "llm.json", settings))
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+            assert (await http.post(ENDPOINT, json={"pr_url": PR_URL})).status_code == 202
+            await asyncio.wait_for(started.wait(), timeout=5)
+
+    assert cancelled.is_set()
