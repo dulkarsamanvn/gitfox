@@ -131,3 +131,11 @@ def test_validation_message_does_not_expose_input_credentials() -> None:
         Settings(_env_file=None, database_url="https://gitfox:fake-password@example.com")
 
     assert "fake-password" not in str(error.value)
+
+
+def test_review_access_defaults_are_local_and_rate_limited() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.allow_remote_reviews is False
+    assert settings.review_rate_limit_per_hour == 20
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, review_rate_limit_per_hour=0)

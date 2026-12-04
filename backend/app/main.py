@@ -60,7 +60,7 @@ def create_app(
     )
     application.include_router(create_pull_requests_router(settings))
     application.include_router(create_llm_router(settings, llm_settings_path))
-    application.include_router(create_reviews_router(reviews, llm, runner))
+    application.include_router(create_reviews_router(settings, reviews, llm, runner))
 
     @application.get("/")
     def home() -> dict[str, str]:

@@ -182,3 +182,74 @@ async def test_shutdown_cancels_running_reviews(
             await asyncio.wait_for(started.wait(), timeout=5)
 
     assert cancelled.is_set()
+
+
+def _client(app, host: str = "127.0.0.1") -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=(host, 123)), base_url="http://testserver"
+    )
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Start reviews without a database or a real run."""
+    runs: list[str] = []
+
+    async def fake_run(_graph, _store, _review_id, pr_url: str) -> None:
+        runs.append(pr_url)
+
+    monkeypatch.setattr(review_runner, "run_review", fake_run)
+    monkeypatch.setattr(ReviewStore, "create", lambda _self, _url: uuid4())
+    monkeypatch.setattr(ReviewStore, "fail_interrupted", lambda _self: 0)
+    return runs
+
+
+async def test_reviews_are_local_only_by_default(tmp_path: Path, started: list[str]) -> None:
+    settings = _settings()
+    app = create_app(settings, llm_settings_path=_configured_llm(tmp_path / "llm.json", settings))
+    async with app.router.lifespan_context(app), _client(app, "203.0.113.10") as remote:
+        for response in (
+            await remote.post(ENDPOINT, json={"pr_url": PR_URL}),
+            await remote.get(ENDPOINT),
+            await remote.get(f"{ENDPOINT}/{uuid4()}"),
+        ):
+            assert response.status_code == 403
+            assert response.json()["detail"]["code"] == "reviews_local_only"
+    async with app.router.lifespan_context(app), _client(app) as local:
+        response = await local.post(
+            ENDPOINT, json={"pr_url": PR_URL}, headers={"Origin": "https://evil.example"}
+        )
+        assert response.status_code == 403
+        response = await local.post(
+            ENDPOINT, json={"pr_url": PR_URL}, headers={"Origin": "http://localhost:5173"}
+        )
+        assert response.status_code == 202
+        await asyncio.sleep(0)  # Let the review task start before shutdown.
+    assert started == [PR_URL]
+
+
+async def test_remote_reviews_can_be_enabled_and_are_rate_limited_per_client(
+    tmp_path: Path, started: list[str]
+) -> None:
+    settings = _settings(allow_remote_reviews=True, review_rate_limit_per_hour=2)
+    app = create_app(settings, llm_settings_path=_configured_llm(tmp_path / "llm.json", settings))
+    async with app.router.lifespan_context(app):
+        async with _client(app, "203.0.113.10") as first, _client(app, "203.0.113.11") as second:
+            for _ in range(2):
+                assert (await first.post(ENDPOINT, json={"pr_url": PR_URL})).status_code == 202
+                await asyncio.sleep(0)  # Let the fake run finish and free its slot.
+            limited = await first.post(ENDPOINT, json={"pr_url": PR_URL})
+            assert limited.status_code == 429
+            assert limited.json()["detail"]["code"] == "review_rate_limited"
+            assert 3500 <= int(limited.headers["retry-after"]) <= 3600
+            assert (await second.post(ENDPOINT, json={"pr_url": PR_URL})).status_code == 202
+            await asyncio.sleep(0)  # Let the review task start before shutdown.
+    assert len(started) == 3
+
+
+async def test_requests_that_do_not_start_a_review_do_not_count(tmp_path: Path) -> None:
+    app = create_app(_settings(review_rate_limit_per_hour=1), llm_settings_path=tmp_path / "x.json")
+    async with app.router.lifespan_context(app), _client(app) as http:
+        for _ in range(3):
+            response = await http.post(ENDPOINT, json={"pr_url": PR_URL})
+            assert response.json()["detail"]["code"] == "llm_not_configured"

@@ -1,13 +1,13 @@
 """Local-only management of provider selection and read-only connection checks."""
 
 import asyncio
-import ipaddress
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from app.api import local_access
 from app.api.json_routes import SafeJSONRoute, api_error
 from app.api.pull_requests import PreviewErrorResponse
 from app.core.config import Settings
@@ -25,38 +25,15 @@ def create_llm_router(settings: Settings, path: Path = LLM_SETTINGS_PATH) -> API
     store = LlmConfigurationStore(settings, path)
     test_gate = asyncio.Semaphore(1)
 
-    def local_only(request: Request) -> None:
-        try:
-            if request.client is None or not ipaddress.ip_address(request.client.host).is_loopback:
-                raise ValueError
-        except ValueError:
-            raise HTTPException(
-                403,
-                detail={
-                    "code": "llm_local_only",
-                    "message": "LLM settings are available only from this computer.",
-                },
-            ) from None
-        origin = request.headers.get("origin")
-        allowed = {str(value).rstrip("/") for value in settings.cors_origins}
-        if request.url.hostname in {"127.0.0.1", "localhost", "::1"}:
-            allowed.add(f"{request.url.scheme}://{request.url.netloc}")
-        if origin and origin not in allowed:
-            raise HTTPException(
-                403,
-                detail={
-                    "code": "llm_local_only",
-                    "message": "This origin cannot manage LLM settings.",
-                },
-            )
-        if request.headers.get("sec-fetch-site") == "cross-site" and not origin:
-            raise HTTPException(
-                403,
-                detail={
-                    "code": "llm_local_only",
-                    "message": "Cross-site configuration requests are not allowed.",
-                },
-            )
+    local_only = local_access.local_only(
+        settings,
+        "llm_local_only",
+        {
+            "client": "LLM settings are available only from this computer.",
+            "origin": "This origin cannot manage LLM settings.",
+            "cross_site": "Cross-site configuration requests are not allowed.",
+        },
+    )
 
     router = APIRouter(
         prefix="/api/v1/llm",

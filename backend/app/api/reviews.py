@@ -4,19 +4,22 @@ from collections.abc import Callable, Coroutine
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from app.api import local_access
 from app.api.json_routes import api_error
 from app.api.pull_requests import PreviewErrorResponse, PullRequestPreviewRequest, _PreviewRoute
+from app.core.config import Settings
 from app.schemas.reviews import (
     ReviewCreatedResponse,
     ReviewDetailResponse,
     ReviewPageResponse,
 )
 from app.services.llm_configuration import LlmConfigurationStore, LlmError
+from app.services.rate_limit import SlidingWindowLimiter, retry_after
 from app.services.review_runner import ReviewRunner
 from app.services.review_store import ReviewStore, ReviewStoreError
 
@@ -56,10 +59,35 @@ def _store_error(error: ReviewStoreError) -> JSONResponse:
 
 
 def create_reviews_router(
-    store: ReviewStore, llm: LlmConfigurationStore, runner: ReviewRunner
+    settings: Settings,
+    store: ReviewStore,
+    llm: LlmConfigurationStore,
+    runner: ReviewRunner,
+    limiter: SlidingWindowLimiter | None = None,
 ) -> APIRouter:
-    router = APIRouter(prefix="/api/v1/reviews", tags=["reviews"], route_class=_ReviewsRoute)
-    errors = {status: {"model": PreviewErrorResponse} for status in (404, 422, 429, 503)}
+    """Reviews spend the operator's model credits, so by default only this computer
+    may use them. ALLOW_REMOTE_REVIEWS opens them to any client that can reach the
+    server; the per-client hourly limit applies either way."""
+    limiter = limiter or SlidingWindowLimiter(settings.review_rate_limit_per_hour, 3600)
+    dependencies = []
+    if not settings.allow_remote_reviews:
+        local_only = local_access.local_only(
+            settings,
+            "reviews_local_only",
+            {
+                "client": "Reviews are available only from this computer.",
+                "origin": "This origin cannot use reviews.",
+                "cross_site": "Cross-site review requests are not allowed.",
+            },
+        )
+        dependencies.append(Depends(local_only))
+    router = APIRouter(
+        prefix="/api/v1/reviews",
+        tags=["reviews"],
+        route_class=_ReviewsRoute,
+        dependencies=dependencies,
+    )
+    errors = {status: {"model": PreviewErrorResponse} for status in (403, 404, 422, 429, 503)}
 
     @router.post(
         "",
@@ -73,11 +101,23 @@ def create_reviews_router(
         },
     )
     async def create_review(
-        payload: ReviewCreateRequest,
+        payload: ReviewCreateRequest, request: Request
     ) -> ReviewCreatedResponse | JSONResponse:
         """Create a pending review and run it in the background. Poll
         `GET /api/v1/reviews/{id}` for the result."""
+        client = request.client.host if request.client else "unknown"
+        wait = limiter.acquire(client)
+        if wait is not None:
+            response = api_error(
+                429,
+                "review_rate_limited",
+                f"Review limit reached ({settings.review_rate_limit_per_hour} per hour). "
+                "Try again later.",
+            )
+            response.headers["Retry-After"] = retry_after(wait)
+            return response
         if not runner.try_reserve():
+            limiter.refund(client)
             return api_error(429, "review_busy", "Too many reviews are running. Try again shortly.")
         try:
             # Fail fast instead of fetching GitHub data for a review that cannot run.
@@ -85,12 +125,15 @@ def create_reviews_router(
             review_id = await run_in_threadpool(store.create, payload.pr_url)
         except LlmError as exc:
             runner.release()
+            limiter.refund(client)
             return api_error(exc.status, exc.code, str(exc))
         except ReviewStoreError as exc:
             runner.release()
+            limiter.refund(client)
             return _store_error(exc)
         except BaseException:
             runner.release()
+            limiter.refund(client)
             raise
         runner.start(review_id, payload.pr_url)
         return ReviewCreatedResponse(id=review_id, status="pending", pr_url=payload.pr_url)
