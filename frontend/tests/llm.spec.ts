@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
 import type { Route } from '@playwright/test';
 import type { LlmConfiguration } from '../src/api/llm';
+import { mockEmptyHistory } from './fixtures/reviews';
+
+test.beforeEach(async ({ page }) => mockEmptyHistory(page));
 
 const base = '**/api/v1/llm/';
 const key = 'fake-ui-provider-secret';

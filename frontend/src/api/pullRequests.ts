@@ -51,7 +51,7 @@ export type PrPreview = {
 };
 
 const invalidResponse = 'The server returned an unexpected preview. Please try again.';
-const errorMessages: Record<string, string> = {
+export const errorMessages: Record<string, string> = {
   invalid_pr_url: 'Enter a valid public GitHub pull request URL.',
   invalid_request: 'The preview request was not accepted. Check the URL and try again.',
   request_too_large: 'The preview request is too large. Enter only the pull request URL.',

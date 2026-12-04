@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 import { previewFixture } from './fixtures/preview';
+import { mockEmptyHistory } from './fixtures/reviews';
+
+test.beforeEach(async ({ page }) => mockEmptyHistory(page));
 
 const endpoint = '**/api/v1/pull-requests/preview';
 const prUrl = 'https://github.com/example/project/pull/42';

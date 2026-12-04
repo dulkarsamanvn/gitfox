@@ -1,8 +1,12 @@
 import { API_BASE_URL } from './api/client';
 import type { HealthEndpoint, ServiceStatus } from './api/status';
 import { useServiceStatus } from './hooks/useServiceStatus';
+import { useEffect, useState } from 'react';
+import { isReviewId } from './api/reviews';
 import { PrPreview } from './components/PrPreview';
 import { LlmSettings } from './components/LlmSettings';
+import { ReviewHistory } from './components/ReviewHistory';
+import { ReviewReport } from './components/ReviewReport';
 
 type IconName = 'check' | 'refresh' | 'api' | 'database' | 'arrow' | 'alert';
 
@@ -55,7 +59,30 @@ function ServiceCard({ title, kind, endpoint, status }: {
   );
 }
 
+function reviewFromHash(): string | null {
+  const match = window.location.hash.match(/^#review=(.+)$/);
+  return match && isReviewId(match[1]) ? match[1] : null;
+}
+
+// The open report lives in the URL hash so it survives reloads and can be bookmarked.
+function useSelectedReview() {
+  const [id, setId] = useState(reviewFromHash);
+  useEffect(() => {
+    const sync = () => setId(reviewFromHash());
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  }, []);
+  function select(next: string | null) {
+    const url = next ? `#review=${next}` : window.location.pathname + window.location.search;
+    window.history.pushState(null, '', url);
+    setId(next);
+    if (next) requestAnimationFrame(() => document.getElementById('review-report')?.scrollIntoView({ block: 'start' }));
+  }
+  return [id, select] as const;
+}
+
 export default function App() {
+  const [reviewId, selectReview] = useSelectedReview();
   const api = useServiceStatus('/health');
   const database = useServiceStatus('/ready');
   const checks = { api: api.status, database: database.status };
@@ -94,7 +121,13 @@ export default function App() {
       </header>
 
       <main>
-        <PrPreview />
+        <PrPreview onReviewStarted={selectReview} />
+        {reviewId && (
+          <div id="review-report">
+            <ReviewReport key={reviewId} id={reviewId} onClose={() => selectReview(null)} />
+          </div>
+        )}
+        <ReviewHistory selectedId={reviewId} onSelect={selectReview} />
         <LlmSettings />
         <section className="system-status" aria-labelledby="system-status-title" aria-busy={isChecking}>
         <div className="page-heading">

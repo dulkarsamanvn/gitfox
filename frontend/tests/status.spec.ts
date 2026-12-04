@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { mockEmptyHistory } from './fixtures/reviews';
+
+test.beforeEach(async ({ page }) => mockEmptyHistory(page));
 
 async function healthyApi(page: Page) {
   await page.route('**/health', route => route.fulfill({
@@ -137,12 +140,13 @@ test('fits a mobile viewport and supports keyboard refresh', async ({ page }) =>
 
   await expect(page.getByRole('heading', { name: 'Your setup is ready.' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: 'Check again' })).toBeFocused();
+  // Tab through the page until the refresh button is focused; the review
+  // sections above it add their own focus stops.
+  const checkAgain = page.getByRole('button', { name: 'Check again' });
+  for (let i = 0; i < 20 && !(await checkAgain.evaluate(el => el === document.activeElement)); i++) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(checkAgain).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Your setup is ready.' })).toBeVisible();
 });

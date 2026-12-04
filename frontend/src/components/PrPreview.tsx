@@ -1,10 +1,33 @@
 import { useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { normalizePrUrl, skipReasons } from '../api/pullRequests';
 import type { PrPreview as PreviewData } from '../api/pullRequests';
 import { usePrPreview } from '../hooks/usePrPreview';
+import { useStartReview } from '../hooks/useReviews';
 
-function PreviewResults({ data }: { data: PreviewData }) {
+function ReviewAction({ data, onStarted }: { data: PreviewData; onStarted: (id: string) => void }) {
+  const review = useStartReview(onStarted);
+  const reviewable = data.selection.files_selected > 0;
+  return (
+    <div className="review-action">
+      <div>
+        <h3>AI review</h3>
+        <p>{reviewable
+          ? `Send the ${data.selection.files_selected} selected file${data.selection.files_selected === 1 ? '' : 's'} to the configured model. Skipped files are not reviewed.`
+          : 'No files were selected, so there is nothing to send for AI review.'}</p>
+      </div>
+      <button
+        className="preview-submit" type="button" disabled={!reviewable || review.pending}
+        onClick={() => review.start(data.metadata.pr_url)}
+      >
+        {review.pending ? 'Starting review…' : 'Run AI review'}
+      </button>
+      {review.error && <p className="preview-error" role="alert">{review.error}</p>}
+    </div>
+  );
+}
+
+function PreviewResults({ data, action }: { data: PreviewData; action: ReactNode }) {
   const { metadata: pr, selection } = data;
   const state = pr.merged ? 'Merged' : pr.state === 'open' ? 'Open' : 'Closed';
   return (
@@ -27,6 +50,8 @@ function PreviewResults({ data }: { data: PreviewData }) {
         <div><dt>Skipped files</dt><dd>{selection.files_skipped}</dd></div>
         <div><dt>Patch characters</dt><dd>{selection.patch_chars.toLocaleString()}</dd></div>
       </dl>
+
+      {action}
 
       <details className="commit-details">
         <summary>Commit details</summary>
@@ -69,7 +94,7 @@ function PreviewResults({ data }: { data: PreviewData }) {
   );
 }
 
-export function PrPreview() {
+export function PrPreview({ onReviewStarted }: { onReviewStarted: (id: string) => void }) {
   const [url, setUrl] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -124,7 +149,7 @@ export function PrPreview() {
           </button>
           {preview.pending && <button className="preview-cancel" type="button" onClick={cancel}>Cancel preview</button>}
         </div>
-        <p id="pr-url-hint" className="preview-hint">Public repositories only. This previews changes for a later review.</p>
+        <p id="pr-url-hint" className="preview-hint">Public repositories only. Preview the changes, then run an AI review.</p>
         {error && <p id="pr-preview-error" className="preview-error" role="alert">{error}</p>}
       </form>
 
@@ -136,7 +161,10 @@ export function PrPreview() {
       )}
       {preview.data && !preview.pending && <>
         <p className="visually-hidden" role="status">Preview ready. {preview.data.selection.files_selected} files selected, {preview.data.selection.files_skipped} skipped.</p>
-        <PreviewResults data={preview.data} />
+        <PreviewResults
+          data={preview.data}
+          action={<ReviewAction data={preview.data} onStarted={onReviewStarted} />}
+        />
       </>}
       {!preview.data && !preview.pending && !error && <div className="preview-empty">Your PR details and file changes will appear here.</div>}
     </section>
