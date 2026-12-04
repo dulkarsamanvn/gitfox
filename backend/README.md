@@ -141,6 +141,9 @@ cd D:\GitFox\backend
 
 Use port `8001` because the local Laravel server uses `8000`.
 
+To run the API, web app, and database together in Docker instead, see
+[Quick start with Docker](../README.md#quick-start-with-docker).
+
 - Home: <http://127.0.0.1:8001/>
 - Liveness: <http://127.0.0.1:8001/health> returns `{"status":"ok"}`.
 - Database readiness: <http://127.0.0.1:8001/ready> returns
