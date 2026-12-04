@@ -1,0 +1,52 @@
+{
+  "name": "go_clean_config",
+  "description": "A correct Go helper with a test. No issues are expected; every finding counts against precision.",
+  "title": "Read integer settings from the environment",
+  "files": [
+    {
+      "filename": "internal/config/env.go",
+      "status": "added",
+      "content": [
+        "package config",
+        "",
+        "import (",
+        "\t\"os\"",
+        "\t\"strconv\"",
+        ")",
+        "",
+        "// IntFromEnv returns the integer value of name, or fallback when unset or invalid.",
+        "func IntFromEnv(name string, fallback int) int {",
+        "\tvalue, ok := os.LookupEnv(name)",
+        "\tif !ok {",
+        "\t\treturn fallback",
+        "\t}",
+        "\tparsed, err := strconv.Atoi(value)",
+        "\tif err != nil {",
+        "\t\treturn fallback",
+        "\t}",
+        "\treturn parsed",
+        "}"
+      ]
+    },
+    {
+      "filename": "internal/config/env_test.go",
+      "status": "added",
+      "content": [
+        "package config",
+        "",
+        "import \"testing\"",
+        "",
+        "func TestIntFromEnv(t *testing.T) {",
+        "\tt.Setenv(\"GITFOX_TEST_INT\", \"42\")",
+        "\tif got := IntFromEnv(\"GITFOX_TEST_INT\", 7); got != 42 {",
+        "\t\tt.Fatalf(\"got %d, want 42\", got)",
+        "\t}",
+        "\tif got := IntFromEnv(\"GITFOX_TEST_MISSING\", 7); got != 7 {",
+        "\t\tt.Fatalf(\"got %d, want 7\", got)",
+        "\t}",
+        "}"
+      ]
+    }
+  ],
+  "expected": []
+}

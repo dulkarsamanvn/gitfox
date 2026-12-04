@@ -739,6 +739,38 @@ Official metadata endpoints: [OpenAI](https://developers.openai.com/api/referenc
 [Anthropic](https://platform.claude.com/docs/en/api/models/retrieve), and
 [Gemini](https://aistudio.google.com/api-reference/models/get-model).
 
+## Evaluate review quality
+
+`evals/` holds three small, hand-written example PRs with labelled issues. They
+use the real selection, prompt, model call, and finding validation, but no GitHub
+requests:
+
+| Fixture | Labelled issues |
+|---|---|
+| `py_user_search` | SQL built from user input; average of an empty list |
+| `ts_profile_page` | user HTML rendered with `dangerouslySetInnerHTML`; `fetch` not awaited |
+| `go_clean_config` | none (every finding counts against precision) |
+
+```powershell
+.\env\Scripts\python.exe -m evals.run          # dry run: check fixtures, estimate tokens
+.\env\Scripts\python.exe -m evals.run --run    # review with the active model (spends credits)
+.\env\Scripts\python.exe -m evals.run --run --fixture py_user_search
+```
+
+`--run` uses the model saved in the LLM settings, about 1,200 input tokens per
+fixture, and writes results to `evals/results/` (git-ignored). Each finding that
+passed validation is scored:
+
+- **matched**: same file, and its line is within 2 lines of a labelled issue
+  (a finding without a line matches on a keyword in its title or explanation);
+- **duplicate**: another finding for an issue already matched;
+- **unlabelled**: matches nothing. This may be a false positive or a real issue the
+  labels missed, so read these before trusting the numbers.
+
+Recall is labelled issues found ÷ labelled issues. Precision is matched findings ÷
+all findings, so duplicates and unlabelled findings lower it. Three tiny PRs are a
+smoke test for regressions in prompts or validation, not a benchmark.
+
 ## Verify
 
 ```powershell

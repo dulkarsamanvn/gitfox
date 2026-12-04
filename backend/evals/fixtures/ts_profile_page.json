@@ -1,0 +1,62 @@
+{
+  "name": "ts_profile_page",
+  "description": "React/TypeScript profile page: unescaped HTML, a missing await, and a correct utility.",
+  "title": "Show profile bios and save profile edits",
+  "files": [
+    {
+      "filename": "src/components/Bio.tsx",
+      "status": "added",
+      "content": [
+        "type Props = { bio: string };",
+        "",
+        "export function Bio({ bio }: Props) {",
+        "  return <div className=\"bio\" dangerouslySetInnerHTML={{ __html: bio }} />;",
+        "}"
+      ]
+    },
+    {
+      "filename": "src/api/profile.ts",
+      "status": "added",
+      "content": [
+        "export async function saveProfile(id: string, data: unknown): Promise<void> {",
+        "  const response = fetch(`/api/profiles/${id}`, {",
+        "    method: 'PUT',",
+        "    headers: { 'Content-Type': 'application/json' },",
+        "    body: JSON.stringify(data),",
+        "  });",
+        "  if (!response.ok) {",
+        "    throw new Error('Could not save the profile');",
+        "  }",
+        "}"
+      ]
+    },
+    {
+      "filename": "src/utils/clamp.ts",
+      "status": "added",
+      "content": [
+        "export function clamp(value: number, min: number, max: number): number {",
+        "  if (min > max) throw new RangeError('min must not exceed max');",
+        "  return Math.min(Math.max(value, min), max);",
+        "}"
+      ]
+    }
+  ],
+  "expected": [
+    {
+      "id": "xss-inner-html",
+      "file_path": "src/components/Bio.tsx",
+      "lines": [4, 4],
+      "category": "security",
+      "keywords": ["xss", "dangerouslysetinnerhtml", "sanitiz", "script"],
+      "note": "User-provided bio is rendered as raw HTML."
+    },
+    {
+      "id": "missing-await",
+      "file_path": "src/api/profile.ts",
+      "lines": [2, 7],
+      "category": "bug",
+      "keywords": ["await", "promise"],
+      "note": "fetch is not awaited, so response.ok is always undefined and the save always throws."
+    }
+  ]
+}

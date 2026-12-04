@@ -27,3 +27,6 @@ frontend/dist/
 frontend/test-results/
 frontend/playwright-report/
 .sites-runtime/
+
+# Local evaluation results (model output)
+backend/evals/results/
