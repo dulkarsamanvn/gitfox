@@ -56,6 +56,7 @@ def build_review_graph(
             key,
             state["review_input"],
             max_tokens=settings.llm_max_output_tokens,
+            max_input_tokens=settings.llm_max_input_tokens,
             timeout_seconds=settings.llm_timeout_seconds,
         )
         return {"analysis": analysis, "model": f"{provider}:{model}"[:100]}

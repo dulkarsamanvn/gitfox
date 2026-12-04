@@ -123,7 +123,11 @@ async def test_selected_changes_are_analyzed_validated_and_saved(
     assert (provider, name, key.get_secret_value()) == ("anthropic", "claude-test", "fake-key")
     files = json.loads(review_input.user_content)["files"]
     assert [file["file_path"] for file in files] == ["src/app.py"]
-    assert model.await_args.kwargs == {"max_tokens": 8000, "timeout_seconds": 60}
+    assert model.await_args.kwargs == {
+        "max_tokens": 8000,
+        "max_input_tokens": 16_000,
+        "timeout_seconds": 60,
+    }
 
     review_id, metadata, selection, validated, model_name = reviews.complete.call_args.args
     assert review_id == REVIEW_ID

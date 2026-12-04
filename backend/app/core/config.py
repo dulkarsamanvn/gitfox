@@ -2,9 +2,9 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AnyHttpUrl, Field, PostgresDsn, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, PostgresDsn, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     max_concurrent_reviews: int = Field(default=2, ge=1, le=10)
     allow_remote_reviews: bool = False
     review_rate_limit_per_hour: int = Field(default=20, ge=1, le=1_000)
+    llm_max_input_tokens: int = Field(default=16_000, ge=1_000, le=1_000_000)
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -65,6 +66,18 @@ class Settings(BaseSettings):
                     "credentials, paths, queries, or fragments"
                 )
         return origins
+
+    @model_validator(mode="after")
+    def patch_limit_fits_token_budget(self) -> Self:
+        # Selected patches alone, at 3 characters per token, must leave room for
+        # the prompt and schema (about 2,000 tokens); otherwise large reviews would
+        # be fetched from GitHub only to be refused before the model call.
+        if self.max_patch_chars / 3 + 2_000 > self.llm_max_input_tokens:
+            raise ValueError(
+                "MAX_PATCH_CHARS does not fit LLM_MAX_INPUT_TOKENS; lower MAX_PATCH_CHARS "
+                "or raise LLM_MAX_INPUT_TOKENS to at least MAX_PATCH_CHARS / 3 + 2000"
+            )
+        return self
 
     @field_validator("database_url")
     @classmethod

@@ -133,6 +133,13 @@ def test_validation_message_does_not_expose_input_credentials() -> None:
     assert "fake-password" not in str(error.value)
 
 
+def test_patch_limit_must_fit_the_input_token_budget() -> None:
+    with pytest.raises(ValidationError, match="MAX_PATCH_CHARS does not fit"):
+        Settings(_env_file=None, max_patch_chars=60_000)
+    settings = Settings(_env_file=None, max_patch_chars=60_000, llm_max_input_tokens=22_000)
+    assert settings.llm_max_input_tokens == 22_000
+
+
 def test_review_access_defaults_are_local_and_rate_limited() -> None:
     settings = Settings(_env_file=None)
     assert settings.allow_remote_reviews is False

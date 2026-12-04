@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote
@@ -14,6 +15,9 @@ from app.services.llm_configuration import LlmError, Provider
 from app.services.review_input import ReviewInput
 
 ANTHROPIC_VERSION = "2026-10-21"
+# Conservative characters-per-token for code and JSON; real tokenizers usually
+# produce fewer tokens, so the estimate errs toward refusing large requests.
+CHARS_PER_TOKEN = 3
 _MAX_RESPONSE_BYTES = 2_097_152
 _SCHEMA_NAME = "review_analysis"
 # Keywords every provider's structured-output mode accepts. Length, count, and range
@@ -77,6 +81,13 @@ def provider_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
         return result
 
     return convert(schema)
+
+
+def estimate_input_tokens(review: ReviewInput) -> int:
+    """Upper-bound estimate of prompt, diff, and schema tokens, without a tokenizer."""
+    schema = json.dumps(provider_schema(review.response_schema), separators=(",", ":"))
+    chars = len(review.system_prompt) + len(review.user_content) + len(schema)
+    return math.ceil(chars / CHARS_PER_TOKEN)
 
 
 def _request(
@@ -191,10 +202,21 @@ async def generate_review(
     review: ReviewInput,
     *,
     max_tokens: int = 16_000,
+    max_input_tokens: int = 16_000,
     timeout_seconds: float = 180,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ReviewAnalysis:
-    """Send one review request; errors never include provider text or the key."""
+    """Send one review request; errors never include provider text or the key.
+
+    Requests whose estimated input exceeds max_input_tokens are refused before
+    any network call, so one review costs at most about max_input_tokens input
+    plus max_tokens output."""
+    if estimate_input_tokens(review) > max_input_tokens:
+        raise LlmError(
+            "llm_input_too_large",
+            "The selected changes exceed the review token budget.",
+            422,
+        )
     url, headers, body = _request(provider, model, key, review, max_tokens)
     try:
         async with asyncio.timeout(timeout_seconds):

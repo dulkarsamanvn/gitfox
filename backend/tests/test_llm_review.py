@@ -9,7 +9,12 @@ import pytest
 from pydantic import SecretStr
 
 from app.core.config import Settings
-from app.integrations.llm_review import ANTHROPIC_VERSION, generate_review, provider_schema
+from app.integrations.llm_review import (
+    ANTHROPIC_VERSION,
+    estimate_input_tokens,
+    generate_review,
+    provider_schema,
+)
 from app.schemas.analysis import ReviewAnalysis
 from app.services.llm_configuration import LlmConfigurationStore, LlmDraft, LlmError
 from app.services.review_input import ReviewInput
@@ -280,3 +285,26 @@ def test_active_configuration_requires_a_key(tmp_path: Path) -> None:
     with pytest.raises(LlmError) as error:
         store.active()
     assert error.value.code == "llm_key_missing"
+
+
+def test_input_estimate_counts_prompt_diff_and_schema(review: ReviewInput) -> None:
+    small = estimate_input_tokens(review)
+    larger = review.model_copy(update={"user_content": review.user_content + "x" * 3000})
+    assert estimate_input_tokens(larger) == small + 1000
+    assert small > len(review.system_prompt) // 3  # Schema is included.
+
+
+async def test_over_budget_input_is_refused_before_any_request(review: ReviewInput) -> None:
+    seen: list[httpx.Request] = []
+    transport = _transport(lambda _: httpx.Response(200, json=_openai()), seen)
+    budget = estimate_input_tokens(review)
+
+    with pytest.raises(LlmError) as error:
+        await generate_review(
+            "openai", "m", KEY, review, max_input_tokens=budget - 1, transport=transport
+        )
+    assert (error.value.code, error.value.status) == ("llm_input_too_large", 422)
+    assert seen == []
+
+    await generate_review("openai", "m", KEY, review, max_input_tokens=budget, transport=transport)
+    assert len(seen) == 1
