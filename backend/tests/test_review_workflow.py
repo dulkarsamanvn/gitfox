@@ -126,6 +126,8 @@ async def test_selected_changes_are_analyzed_validated_and_saved(
     assert model.await_args.kwargs == {
         "max_tokens": 8000,
         "max_input_tokens": 16_000,
+        "max_retries": 1,
+        "max_retry_wait_seconds": 30,
         "timeout_seconds": 60,
     }
 

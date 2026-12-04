@@ -201,7 +201,7 @@ async def test_http_errors_are_sanitized(
     body = {"error": {"message": "echo fake-provider-secret"}}
     transport = _transport(lambda _: httpx.Response(status, json=body), [])
     with pytest.raises(LlmError) as error:
-        await generate_review("openai", "model", KEY, review, transport=transport)
+        await generate_review("openai", "model", KEY, review, max_retries=0, transport=transport)
     assert (error.value.code, error.value.status) == (code, public_status)
     assert "fake-provider-secret" not in str(error.value)
 
@@ -252,7 +252,9 @@ async def test_timeouts_and_network_errors(review: ReviewInput) -> None:
     assert (error.value.code, error.value.status) == ("llm_timeout", 504)
 
     with pytest.raises(LlmError) as error:
-        await generate_review("openai", "m", KEY, review, transport=_transport(offline, []))
+        await generate_review(
+            "openai", "m", KEY, review, max_retries=0, transport=_transport(offline, [])
+        )
     assert (error.value.code, error.value.status) == ("llm_unavailable", 503)
 
 
@@ -308,3 +310,174 @@ async def test_over_budget_input_is_refused_before_any_request(review: ReviewInp
 
     await generate_review("openai", "m", KEY, review, max_input_tokens=budget, transport=transport)
     assert len(seen) == 1
+
+
+class FakeSleep:
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.waits.append(seconds)
+
+
+def _sequence(*responses: httpx.Response | Exception):
+    """Return each response in turn; exceptions are raised as transport errors."""
+    queue = list(responses)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise httpx.ConnectError("offline", request=request)
+        return item
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        httpx.Response(429),
+        httpx.Response(500),
+        httpx.Response(503),
+        httpx.Response(529),
+        ConnectionError(),
+    ],
+)
+async def test_transient_failures_are_retried_once(review: ReviewInput, first) -> None:
+    seen: list[httpx.Request] = []
+    sleep = FakeSleep()
+    handler = _sequence(first, httpx.Response(200, json=_openai()))
+
+    result = await generate_review(
+        "openai", "m", KEY, review, transport=_transport(handler, seen), sleep=sleep
+    )
+
+    assert result == ReviewAnalysis.model_validate(ANALYSIS)
+    assert len(seen) == 2
+    assert len(sleep.waits) == 1 and 2 <= sleep.waits[0] < 3  # Default backoff with jitter.
+
+
+async def test_retry_gives_up_after_the_configured_attempts(review: ReviewInput) -> None:
+    seen: list[httpx.Request] = []
+    sleep = FakeSleep()
+    handler = _sequence(httpx.Response(429), httpx.Response(429), httpx.Response(429))
+
+    with pytest.raises(LlmError) as error:
+        await generate_review(
+            "openai",
+            "m",
+            KEY,
+            review,
+            max_retries=2,
+            transport=_transport(handler, seen),
+            sleep=sleep,
+        )
+
+    assert (error.value.code, error.value.status) == ("llm_rate_limited", 429)
+    assert type(error.value) is LlmError  # Internal retry details do not leak.
+    assert len(seen) == 3
+    assert len(sleep.waits) == 2 and sleep.waits[1] > sleep.waits[0]
+
+
+@pytest.mark.parametrize(
+    ("headers", "wait"),
+    [
+        ({"retry-after": "7"}, 7.0),
+        ({"retry-after-ms": "1500"}, 1.5),
+        ({"retry-after": "Wed, 21 Oct 2015 07:28:00 GMT"}, 0.0),  # Date in the past.
+    ],
+)
+async def test_provider_retry_after_is_honored(
+    review: ReviewInput, headers: dict, wait: float
+) -> None:
+    sleep = FakeSleep()
+    handler = _sequence(httpx.Response(429, headers=headers), httpx.Response(200, json=_openai()))
+    await generate_review(
+        "openai", "m", KEY, review, transport=_transport(handler, []), sleep=sleep
+    )
+    assert sleep.waits == [wait]
+
+
+async def test_long_retry_after_fails_without_waiting(review: ReviewInput) -> None:
+    seen: list[httpx.Request] = []
+    sleep = FakeSleep()
+    handler = _sequence(httpx.Response(429, headers={"retry-after": "120"}))
+
+    with pytest.raises(LlmError) as error:
+        await generate_review(
+            "openai",
+            "m",
+            KEY,
+            review,
+            max_retry_wait_seconds=30,
+            transport=_transport(handler, seen),
+            sleep=sleep,
+        )
+
+    assert error.value.code == "llm_rate_limited"
+    assert (len(seen), sleep.waits) == (1, [])
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 413])
+async def test_client_errors_are_not_retried(review: ReviewInput, status: int) -> None:
+    seen: list[httpx.Request] = []
+    sleep = FakeSleep()
+    handler = _sequence(httpx.Response(status), httpx.Response(200, json=_openai()))
+    with pytest.raises(LlmError):
+        await generate_review(
+            "openai", "m", KEY, review, transport=_transport(handler, seen), sleep=sleep
+        )
+    assert (len(seen), sleep.waits) == (1, [])
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        httpx.Response(200, json=_openai(refusal="no")),
+        httpx.Response(200, json=_openai(finish="length")),
+        httpx.Response(200, json=_openai(content="not json")),
+        httpx.Response(307, headers={"location": "https://example.com"}),
+    ],
+)
+async def test_refusals_truncation_bad_output_and_redirects_are_not_retried(
+    review: ReviewInput, first: httpx.Response
+) -> None:
+    seen: list[httpx.Request] = []
+    handler = _sequence(first, httpx.Response(200, json=_openai()))
+    with pytest.raises(LlmError):
+        await generate_review(
+            "openai", "m", KEY, review, transport=_transport(handler, seen), sleep=FakeSleep()
+        )
+    assert len(seen) == 1
+
+
+async def test_timeouts_are_not_retried(review: ReviewInput) -> None:
+    calls = 0
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("slow", request=request)
+
+    sleep = FakeSleep()
+    with pytest.raises(LlmError) as error:
+        await generate_review(
+            "openai", "m", KEY, review, transport=_transport(slow, []), sleep=sleep
+        )
+    assert (error.value.code, calls, sleep.waits) == ("llm_timeout", 1, [])
+
+
+async def test_retries_can_be_disabled(review: ReviewInput) -> None:
+    seen: list[httpx.Request] = []
+    handler = _sequence(httpx.Response(503), httpx.Response(200, json=_openai()))
+    with pytest.raises(LlmError) as error:
+        await generate_review(
+            "openai",
+            "m",
+            KEY,
+            review,
+            max_retries=0,
+            transport=_transport(handler, seen),
+            sleep=FakeSleep(),
+        )
+    assert (error.value.code, len(seen)) == ("llm_unavailable", 1)

@@ -3,7 +3,10 @@
 import asyncio
 import json
 import math
-from collections.abc import Mapping
+import random
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -195,29 +198,39 @@ def _text(provider: Provider, data: Any) -> str:
     return content
 
 
-async def generate_review(
-    provider: Provider,
-    model: str,
-    key: SecretStr,
-    review: ReviewInput,
-    *,
-    max_tokens: int = 16_000,
-    max_input_tokens: int = 16_000,
-    timeout_seconds: float = 180,
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> ReviewAnalysis:
-    """Send one review request; errors never include provider text or the key.
+class _RetryableError(LlmError):
+    """A failure worth one more attempt; `wait` is the provider's requested delay."""
 
-    Requests whose estimated input exceeds max_input_tokens are refused before
-    any network call, so one review costs at most about max_input_tokens input
-    plus max_tokens output."""
-    if estimate_input_tokens(review) > max_input_tokens:
-        raise LlmError(
-            "llm_input_too_large",
-            "The selected changes exceed the review token budget.",
-            422,
-        )
-    url, headers, body = _request(provider, model, key, review, max_tokens)
+    def __init__(self, code: str, message: str, status: int, wait: float | None = None) -> None:
+        super().__init__(code, message, status)
+        self.wait = wait
+
+
+def _retry_after(headers: httpx.Headers) -> float | None:
+    """Read retry-after-ms or retry-after (seconds or HTTP date); None if absent."""
+    try:
+        if "retry-after-ms" in headers:
+            return max(0.0, float(headers["retry-after-ms"]) / 1000)
+        value = headers.get("retry-after")
+        if value is None:
+            return None
+        try:
+            return max(0.0, float(value))
+        except ValueError:
+            moment = parsedate_to_datetime(value)
+            return max(0.0, (moment - datetime.now(UTC)).total_seconds())
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+async def _attempt(
+    provider: Provider,
+    url: str,
+    headers: dict[str, str],
+    body: dict[str, Any],
+    timeout_seconds: float,
+    transport: httpx.AsyncBaseTransport | None,
+) -> ReviewAnalysis:
     try:
         async with asyncio.timeout(timeout_seconds):
             async with httpx.AsyncClient(
@@ -236,6 +249,10 @@ async def generate_review(
                                 503,
                             ),
                         )
+                        if response.status_code == 429 or response.status_code >= 500:
+                            raise _RetryableError(
+                                code, message, status, _retry_after(response.headers)
+                            )
                         raise LlmError(code, message, status)
                     payload = bytearray()
                     async for chunk in response.aiter_bytes():
@@ -249,7 +266,7 @@ async def generate_review(
     except (TimeoutError, httpx.TimeoutException):
         raise LlmError("llm_timeout", "The provider review request timed out.", 504) from None
     except httpx.RequestError:
-        raise LlmError(
+        raise _RetryableError(
             "llm_unavailable", "Could not reach the provider. Try again later.", 503
         ) from None
     except InvalidReviewOutput as exc:
@@ -258,3 +275,45 @@ async def generate_review(
         raise LlmError(
             "llm_invalid_response", "The provider returned an unexpected review response.", 502
         ) from None
+
+
+async def generate_review(
+    provider: Provider,
+    model: str,
+    key: SecretStr,
+    review: ReviewInput,
+    *,
+    max_tokens: int = 16_000,
+    max_input_tokens: int = 16_000,
+    timeout_seconds: float = 180,
+    max_retries: int = 1,
+    max_retry_wait_seconds: float = 30,
+    transport: httpx.AsyncBaseTransport | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> ReviewAnalysis:
+    """Send a review request; errors never include provider text or the key.
+
+    Requests whose estimated input exceeds max_input_tokens are refused before
+    any network call, so one attempt costs at most about max_input_tokens input
+    plus max_tokens output.
+
+    Rate limits (429), provider errors (5xx), and connection failures are retried
+    up to max_retries times, waiting for the provider's Retry-After when given or a
+    short backoff otherwise. A requested wait over max_retry_wait_seconds is not
+    retried. Timeouts and all other errors fail immediately."""
+    if estimate_input_tokens(review) > max_input_tokens:
+        raise LlmError(
+            "llm_input_too_large",
+            "The selected changes exceed the review token budget.",
+            422,
+        )
+    url, headers, body = _request(provider, model, key, review, max_tokens)
+    for attempt in range(max_retries + 1):
+        try:
+            return await _attempt(provider, url, headers, body, timeout_seconds, transport)
+        except _RetryableError as exc:
+            wait = exc.wait if exc.wait is not None else 2.0 * (attempt + 1) + random.random()
+            if attempt == max_retries or wait > max_retry_wait_seconds:
+                raise LlmError(exc.code, str(exc), exc.status) from None
+            await sleep(wait)
+    raise AssertionError("unreachable")

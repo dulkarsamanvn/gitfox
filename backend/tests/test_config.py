@@ -146,3 +146,12 @@ def test_review_access_defaults_are_local_and_rate_limited() -> None:
     assert settings.review_rate_limit_per_hour == 20
     with pytest.raises(ValidationError):
         Settings(_env_file=None, review_rate_limit_per_hour=0)
+
+
+def test_retry_settings_are_bounded() -> None:
+    settings = Settings(_env_file=None)
+    assert (settings.llm_max_retries, settings.llm_retry_max_wait_seconds) == (1, 30)
+    assert Settings(_env_file=None, llm_max_retries=0).llm_max_retries == 0
+    for field, value in (("llm_max_retries", 4), ("llm_retry_max_wait_seconds", 0)):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, **{field: value})

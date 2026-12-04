@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     max_file_patch_chars: int = Field(default=10_000, ge=1, le=100_000)
     llm_max_output_tokens: int = Field(default=16_000, ge=1_024, le=64_000)
     llm_timeout_seconds: float = Field(default=180, ge=10, le=600)
+    llm_max_retries: int = Field(default=1, ge=0, le=3)
+    llm_retry_max_wait_seconds: float = Field(default=30, ge=1, le=300)
     max_concurrent_reviews: int = Field(default=2, ge=1, le=10)
     allow_remote_reviews: bool = False
     review_rate_limit_per_hour: int = Field(default=20, ge=1, le=1_000)
