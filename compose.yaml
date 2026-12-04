@@ -1,5 +1,9 @@
 name: gitfox
 
+# Full app:     docker compose --env-file backend/.env up -d --build --wait
+# Database only (for local development): docker compose --env-file backend/.env up -d --wait db
+# All ports are published on 127.0.0.1 only, so other machines cannot reach GitFox.
+
 services:
   db:
     image: postgres:17
@@ -11,6 +15,8 @@ services:
       - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - gitfox
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -18,5 +24,58 @@ services:
       retries: 10
       start_period: 5s
 
+  api:
+    build: ./backend
+    depends_on:
+      db:
+        condition: service_healthy
+    # Model keys, GITHUB_TOKEN, and limits come from backend/.env when present.
+    env_file:
+      - path: backend/.env
+        required: false
+    environment:
+      # These override backend/.env, which points at the host's port for local runs.
+      # Use a POSTGRES_PASSWORD without URL-reserved characters such as @ : / ? #.
+      DATABASE_URL: postgresql+psycopg://gitfox:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend/.env}@db:5432/gitfox
+      CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173
+      # Requests from this computer's browser reach the container through this
+      # network's gateway, so treat the network as local. The published ports are
+      # bound to 127.0.0.1, which keeps other machines out.
+      TRUSTED_LOCAL_NETWORKS: 172.31.250.0/24
+      LLM_SETTINGS_FILE: /app/data/llm-settings.json
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - llm_settings:/app/data
+    networks:
+      - gitfox
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: http://127.0.0.1:8001
+    environment:
+      API_ORIGIN: http://127.0.0.1:8001
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - gitfox
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+networks:
+  gitfox:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+
 volumes:
   postgres_data:
+  llm_settings:

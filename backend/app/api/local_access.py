@@ -14,15 +14,22 @@ def local_only(
     """Build a dependency that allows only loopback clients from allowed origins.
 
     `messages` maps "client", "origin", and "cross_site" to the error text for
-    each rejection. Behind a reverse proxy every client looks local, so this
-    check only protects a server bound to a loopback address."""
+    each rejection. Clients in settings.trusted_local_networks also count as local
+    (for a container whose ports are published only on the host's loopback).
+    Behind a reverse proxy every client looks local, so this check only protects a
+    server reachable from this computer alone."""
+
+    trusted = settings.trusted_local_networks
 
     def reject(reason: str) -> HTTPException:
         return HTTPException(403, detail={"code": code, "message": messages[reason]})
 
     def check(request: Request) -> None:
         try:
-            if request.client is None or not ipaddress.ip_address(request.client.host).is_loopback:
+            if request.client is None:
+                raise ValueError
+            address = ipaddress.ip_address(request.client.host)
+            if not address.is_loopback and not any(address in network for network in trusted):
                 raise ValueError
         except ValueError:
             raise reject("client") from None

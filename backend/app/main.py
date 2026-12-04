@@ -21,11 +21,12 @@ from app.workflows.review import build_review_graph
 def create_app(
     settings: Settings | None = None,
     *,
-    llm_settings_path: Path = LLM_SETTINGS_PATH,
+    llm_settings_path: Path | None = None,
     database: Database | None = None,
 ) -> FastAPI:
     settings = settings if settings is not None else get_settings()
     database = database if database is not None else Database(settings.database_url)
+    llm_settings_path = llm_settings_path or settings.llm_settings_file or LLM_SETTINGS_PATH
     reviews = ReviewStore(database.engine)
     llm = LlmConfigurationStore(settings, llm_settings_path)
     runner = ReviewRunner(

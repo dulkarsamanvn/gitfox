@@ -253,3 +253,31 @@ async def test_requests_that_do_not_start_a_review_do_not_count(tmp_path: Path) 
         for _ in range(3):
             response = await http.post(ENDPOINT, json={"pr_url": PR_URL})
             assert response.json()["detail"]["code"] == "llm_not_configured"
+
+
+async def test_trusted_local_networks_count_as_this_computer(
+    tmp_path: Path, started: list[str]
+) -> None:
+    settings = _settings(trusted_local_networks="172.28.0.0/16")
+    app = create_app(settings, llm_settings_path=_configured_llm(tmp_path / "llm.json", settings))
+    async with app.router.lifespan_context(app):
+        async with _client(app, "172.28.0.1") as docker_host, _client(app, "172.29.0.1") as other:
+            assert (await docker_host.post(ENDPOINT, json={"pr_url": PR_URL})).status_code == 202
+            await asyncio.sleep(0)
+            assert (await docker_host.get("/api/v1/llm/configuration")).status_code == 200
+            assert (await other.post(ENDPOINT, json={"pr_url": PR_URL})).status_code == 403
+            assert (await other.get("/api/v1/llm/configuration")).status_code == 403
+    assert started == [PR_URL]
+
+
+async def test_llm_settings_file_location_comes_from_settings(tmp_path: Path) -> None:
+    path = tmp_path / "data" / "llm.json"
+    path.parent.mkdir()
+    app = create_app(_settings(llm_settings_file=path))
+    async with app.router.lifespan_context(app), _client(app) as http:
+        response = await http.post(
+            "/api/v1/llm/configuration",
+            json={"provider": "openai", "model": "gpt-test", "api_key": "fake-key"},
+        )
+    assert response.status_code == 200
+    assert path.exists()

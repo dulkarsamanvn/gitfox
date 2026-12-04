@@ -155,3 +155,12 @@ def test_retry_settings_are_bounded() -> None:
     for field, value in (("llm_max_retries", 4), ("llm_retry_max_wait_seconds", 0)):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, **{field: value})
+
+
+def test_trusted_local_networks_must_be_small_private_networks() -> None:
+    settings = Settings(_env_file=None, trusted_local_networks="172.28.0.0/16, fd00::/64")
+    assert [str(n) for n in settings.trusted_local_networks] == ["172.28.0.0/16", "fd00::/64"]
+    assert Settings(_env_file=None).trusted_local_networks == []
+    for value in ("0.0.0.0/0", "8.8.8.0/24", "10.0.0.0/7", "not-a-network"):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, trusted_local_networks=value)

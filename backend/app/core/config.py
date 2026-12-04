@@ -4,7 +4,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import AnyHttpUrl, Field, PostgresDsn, SecretStr, field_validator, model_validator
+from pydantic import (
+    AnyHttpUrl,
+    Field,
+    IPvAnyNetwork,
+    PostgresDsn,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -41,8 +49,32 @@ class Settings(BaseSettings):
     llm_retry_max_wait_seconds: float = Field(default=30, ge=1, le=300)
     max_concurrent_reviews: int = Field(default=2, ge=1, le=10)
     allow_remote_reviews: bool = False
+    # Extra client networks treated like loopback by the local-only checks, e.g. the
+    # Docker network whose gateway carries requests from the host's browser.
+    trusted_local_networks: Annotated[list[IPvAnyNetwork], NoDecode] = Field(default_factory=list)
+    # Where saved LLM settings (including API keys) are stored; default backend/.llm-settings.json.
+    llm_settings_file: Path | None = None
     review_rate_limit_per_hour: int = Field(default=20, ge=1, le=1_000)
     llm_max_input_tokens: int = Field(default=16_000, ge=1_000, le=1_000_000)
+
+    @field_validator("trusted_local_networks", mode="before")
+    @classmethod
+    def split_networks(cls, value: str | list[str]) -> str | list[str]:
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("trusted_local_networks")
+    @classmethod
+    def validate_networks(cls, networks: list) -> list:
+        for network in networks:
+            minimum_prefix = 8 if network.version == 4 else 48
+            if not network.is_private or network.prefixlen < minimum_prefix:
+                raise ValueError(
+                    "TRUSTED_LOCAL_NETWORKS must list private networks no larger than "
+                    "/8 (IPv4) or /48 (IPv6)"
+                )
+        return networks
 
     @field_validator("cors_origins", mode="before")
     @classmethod

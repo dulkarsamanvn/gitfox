@@ -1,0 +1,14 @@
+# Build context: only requirements, migrations, and the app are copied.
+env/
+venv/
+.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+.llm-settings*.json
+.llm-settings-*.tmp
+tests/
+evals/
