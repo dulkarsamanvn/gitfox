@@ -162,10 +162,18 @@ Backend tests, lint, and database integration tests are described in
 [backend/README.md](backend/README.md#verify); frontend type checking, build, and
 browser tests in [frontend/README.md](frontend/README.md).
 
-[CI](https://github.com/dulkarsamanvn/gitfox/actions/workflows/ci.yml) runs on every
-push and pull request: backend lint, migrations on an empty PostgreSQL 17 database,
-and all backend tests; frontend type checking, production build, and Playwright tests
-with mocked API responses. CI uses its own throwaway database and needs no API keys.
+[CI](https://github.com/dulkarsamanvn/gitfox/actions/workflows/ci.yml) runs three jobs
+on every push and pull request:
+
+- **Backend:** lint, migrations on an empty PostgreSQL 17 database, all backend tests,
+  and a dry run of the evaluation that checks the example PRs without calling a model.
+- **Frontend:** type checking, production build, and Playwright tests with mocked API
+  responses.
+- **Docker:** builds both images, starts the full stack with Compose, and checks that
+  migrations ran, the local-only endpoints answer from the host, other origins are
+  refused, and the web app is served with its security policy.
+
+CI uses its own throwaway database and needs no API keys.
 
 ## Limitations
 
