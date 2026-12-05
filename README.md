@@ -27,6 +27,18 @@ suggested fix, and a link to the exact line on GitHub.
 The steps run as a [LangGraph](https://langchain-ai.github.io/langgraph/) workflow
 in the FastAPI backend. Reviews run in the background; the page updates while they run.
 
+```mermaid
+flowchart LR
+    browser(["Browser"]) --> web["Web app<br/>React, nginx :8080"]
+    browser -- "JSON requests" --> api["FastAPI :8001<br/>LangGraph review workflow"]
+    api -- "PR metadata and patches" --> github["GitHub API"]
+    api -- "selected patches" --> model["OpenAI, Anthropic,<br/>or Gemini"]
+    api -- "reviews and findings" --> db[("PostgreSQL")]
+```
+
+The [architecture guide](docs/architecture.md) shows each workflow step, a review's
+path from the browser through the backend, what is stored, and the trust boundaries.
+
 | Part | Technology |
 |---|---|
 | API and workflow | Python 3.13, FastAPI, LangGraph, Pydantic, HTTPX |
